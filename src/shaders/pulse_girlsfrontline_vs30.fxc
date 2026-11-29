@@ -12,9 +12,13 @@
 //  STATIC:  "OUTLINE"                  "0..1"
 //  STATIC:  "HAIRSHADOWPASS"           "0..1"
 //  STATIC:  "EYELID"                   "0..1"
+//  STATIC:  "EYEBROW"                  "0..1"
 
 //  SKIP: ( $EYELID == 1 ) && ( $OUTLINE == 1 )
 //  SKIP: ( $EYELID == 1 ) && ( $HAIRSHADOWPASS == 1 )
+//  SKIP: ( $EYEBROW == 1 ) && ( $OUTLINE == 1 )
+//  SKIP: ( $EYEBROW == 1 ) && ( $HAIRSHADOWPASS == 1 )
+//  SKIP: ( $EYEBROW == 1 ) && ( $EYELID == 1 )
 
 #include "common_vs_fxc.h"
 #include "pulse_outline_vs30.h"
@@ -24,10 +28,11 @@
 // skinning stay in both: each builds its geometry from the posed vertex.
 #define GEOMETRYONLYPASS (OUTLINE || HAIRSHADOWPASS)
 
-// Slid along its own view ray, so the screen position is exact and only depth
-// changes: enough to beat hair sitting a few units ahead of the face, while
-// still losing to anything nearer.
-static const float PULSE_EYELID_DEPTH_OFFSET = 4.0;
+// Overlay pull, supplied by the C++ per pass. The mesh is slid along its own
+// view ray, so the screen position is exact and only depth changes: enough to
+// beat hair sitting a few units ahead of the face, while still losing to
+// anything nearer. .x is the distance ($eyelid or $eyebrow overlay pass).
+const float4 cOverlayPull : register(SHADER_SPECIFIC_CONST_10);
 
 static const bool g_bSkinning           = SKINNING ? true : false;
 static const int g_FogType              = DOWATERFOG;
@@ -88,7 +93,9 @@ struct VS_OUTPUT
     float4 lightmapTexCoord1And2    : TEXCOORD5;
     float4 lightmapTexCoord3        : TEXCOORD6;
 #endif
-    float2 detailTexCoord           : TEXCOORD7;
+    // xy = detail UV. z is unused by the eyebrow overlay now; kept at 1 for the
+    // shared TEXCOORD7 layout.
+    float3 detailTexCoord           : TEXCOORD7;
     // xyz world tangent, w binormal sign; the pixel shader rebuilds the frame.
     float4 worldTangent             : TEXCOORD8;
 };
@@ -99,6 +106,7 @@ struct VS_OUTPUT
 VS_OUTPUT main( const VS_INPUT v )
 {
     VS_OUTPUT o = ( VS_OUTPUT )0;
+    o.detailTexCoord.z = 1.0f;
 
 #if !FACE && !GEOMETRYONLYPASS
     o.lightmapTexCoord3.z = dot(v.vTexCoord0, cBaseTexCoordTransform[0]) + cBaseTexCoordTransform[0].w;
@@ -153,8 +161,11 @@ VS_OUTPUT main( const VS_INPUT v )
     worldPos += cHairShadowOffset.xyz;
 #endif
 
-#if EYELID
-    worldPos += normalize(cEyePos - worldPos) * PULSE_EYELID_DEPTH_OFFSET;
+#if EYELID || EYEBROW
+    // $eyelid's historical 4.0-unit pull and $eyebrow's $eyebrowzoffset both
+    // arrive in .x; only this overlay pass reads it. The main pass draws the
+    // opaque brow at its true depth.
+    worldPos += normalize(cEyePos - worldPos) * cOverlayPull.x;
 #endif
 
     // Transform into projection space

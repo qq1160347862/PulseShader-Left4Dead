@@ -102,7 +102,8 @@ const float4 g_OpenPBRParms                     : register( c27 );
 const float4 g_SpecularTint                     : register( c33 );
 const float4 g_EmissionTint                     : register( c35 );
 const float4 g_Color2                           : register( c37 );
-// Opacity of the eyelid overlay pass; 1 on every other pass.
+// .x = pass alpha: 1 on the main pass, $eyelidblend on the $eyelid overlay,
+// and the proxy-driven $eyebrowalpha on the $eyebrow overlay.
 const float4 g_EyelidBlend                      : register( c36 );
 #if OUTLINE
 // rgb = $outlinecolor, a = $outlinebaseblend
@@ -149,7 +150,8 @@ struct PS_INPUT
     float4 lightmapTexCoord1And2    : TEXCOORD5;
     float4 lightmapTexCoord3        : TEXCOORD6;
 #endif
-    float2 detailTexCoord           : TEXCOORD7;
+    // xy = detail UV; z is kept at 1 for the shared TEXCOORD7 layout.
+    float3 detailTexCoord           : TEXCOORD7;
     float4 worldTangent             : TEXCOORD8;
 };
 
@@ -294,7 +296,7 @@ float4 main(PS_INPUT i, float faceSign : VFACE) : COLOR
     // Combined before lighting and before metalness/F0 are derived from albedo,
     // so a detail texture affects the material response and not just the
     // surface colour.
-    float4 detailColor = tex2D( DetailSampler, i.detailTexCoord );
+    float4 detailColor = tex2D( DetailSampler, i.detailTexCoord.xy );
     detailColor.rgb *= g_DetailTint_and_BlendFactor.rgb;
     albedo = TextureCombine( albedo, detailColor, (int)g_MiscParms.x,
                              g_DetailTint_and_BlendFactor.a );
@@ -436,6 +438,9 @@ float4 main(PS_INPUT i, float faceSign : VFACE) : COLOR
     }
     // End flashlight
 
+// .x is the pass alpha: 1 on the main pass (the alpha test still uses the texel
+// alpha), $eyelidblend on the $eyelid overlay, and the proxy-driven
+// $eyebrowalpha on the $eyebrow overlay.
 float alpha = albedo.a * g_EyelidBlend.x * g_DiffuseModulation.a;
 #if !FLASHLIGHT
 #if WRITEWATERFOGTODESTALPHA && (PIXELFOGTYPE == PIXEL_FOG_TYPE_HEIGHT)

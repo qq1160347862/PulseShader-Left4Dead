@@ -68,6 +68,9 @@ struct PBR_Vars_t
     int faceYaw;
     int eyelid;
     int eyelidBlend;
+    int eyebrow;
+    int eyebrowAlpha;
+    int eyebrowOffset;
     int faceMode;
     int stockingMode;
     int outlineWidth;
@@ -274,6 +277,13 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
         SHADER_PARAM(FACEYAW, SHADER_PARAM_TYPE_FLOAT, "270", "Degrees the reference pose faces away from +X. 270 is -Y, what these ports export; 0 is the studiomdl convention");
         SHADER_PARAM(EYELID, SHADER_PARAM_TYPE_BOOL, "0", "Draw over the front hair: for eyelash and eyebrow meshes that read through the bangs");
         SHADER_PARAM(EYELIDBLEND, SHADER_PARAM_TYPE_FLOAT, "0.5", "Opacity of the $eyelid overlay where hair covers it, 1 hides the hair outright");
+        // Eyebrow pass-through. This is deliberately separate from $eyelid: its
+        // own pass states, its own VS combo, and its own alpha. $eyebrow wins
+        // when a mesh sets both. $eyebrowalpha is normally driven by L4N's
+        // PlayerAttachment + RemapValClamp proxies.
+        SHADER_PARAM(EYEBROW, SHADER_PARAM_TYPE_BOOL, "0", "Draw this mesh over the hair in front: opaque where nothing covers it, blended where hair covers it; independent of $eyelid");
+        SHADER_PARAM(EYEBROWALPHA, SHADER_PARAM_TYPE_FLOAT, "0.5", "Opacity where the $eyebrow mesh reads through hair, 0..1; normally driven by a PlayerAttachment proxy");
+        SHADER_PARAM(EYEBROWZOFFSET, SHADER_PARAM_TYPE_FLOAT, "-0.6", "Distance in model units the $eyebrow overlay is pulled toward the camera; the sign is ignored");
         SHADER_PARAM(FACE, SHADER_PARAM_TYPE_BOOL, "0", "Shade as a face: $facemaptexture drives the terminator and the nose highlight");
         SHADER_PARAM(CASTHAIRSHADOW, SHADER_PARAM_TYPE_BOOL, "0", "Cast this mesh's silhouette into the stencil buffer for $face materials to receive");
         SHADER_PARAM(HAIRSHADOWOFFSET, SHADER_PARAM_TYPE_VEC3, "[0 0 -2]", "World-space displacement of the cast silhouette, in model units");
@@ -340,6 +350,9 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
         info.faceYaw = FACEYAW;
         info.eyelid = EYELID;
         info.eyelidBlend = EYELIDBLEND;
+        info.eyebrow = EYEBROW;
+        info.eyebrowAlpha = EYEBROWALPHA;
+        info.eyebrowOffset = EYEBROWZOFFSET;
         info.faceMapTexture = FACEMAPTEXTURE;
         info.faceMapTextureTransform = FACEMAPTEXTURETRANSFORM;
         info.faceMapSmoothness = FACEMAPSMOOTHNESS;
@@ -384,6 +397,9 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
         SET_PARAM_FLOAT_IF_NOT_DEFINED(FACEMAPEDGEFEATHER, 48.0f);
         SET_PARAM_FLOAT_IF_NOT_DEFINED(NOSESPECULARSTRENGTH, 1.0f);
         SET_PARAM_FLOAT_IF_NOT_DEFINED(EYELIDBLEND, 0.5f);
+        SET_PARAM_INT_IF_NOT_DEFINED(EYEBROW, 0);
+        SET_PARAM_FLOAT_IF_NOT_DEFINED(EYEBROWALPHA, 0.5f);
+        SET_PARAM_FLOAT_IF_NOT_DEFINED(EYEBROWZOFFSET, -0.6f);
         SET_PARAM_FLOAT_IF_NOT_DEFINED(FACEYAW, 270.0f);
         SET_PARAM_FLOAT_IF_NOT_DEFINED(HAIRSHADOWSTRENGTH, 0.5f);
 
@@ -476,18 +492,34 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
         bool bHasDetailTexture = (info.detailTexture != -1) && params[info.detailTexture]->IsTexture();
         bool bHasLightWarpTexture = (info.lightWarpTexture != -1) && params[info.lightWarpTexture]->IsTexture();
         bool bStocking = IsStockingMaterial(params, info);
-        // Translucent surfaces expose the inverted hull, and an eyelid hull
-        // outlines lashes against hair. The flashlight only lights the eyelid's
-        // main pass.
-        bool bEyelid = !bHasFlashlight && params[info.eyelid]->GetIntValue() != 0;
         bool bHasRampTexture = params[info.rampTexture]->IsTexture();
         bool bFace = IsFaceMaterial(params, info) && params[info.faceMapTexture]->IsTexture();
         bool bRenderBackface = params[info.renderBackface]->GetIntValue() != 0
             && !IS_FLAG_SET(MATERIAL_VAR_NOCULL);
 
-        // Determining whether we're dealing with a fully opaque material
+        // Eyebrow pass-through is its own feature: it does not read $eyelid or
+        // $eyelidblend. It uses the main pass for the opaque brow and pass 2 for
+        // the blended overlay; $eyelid keeps its own pass-2 overlay. $eyebrow
+        // wins if a mesh sets both.
+        bool bEyebrow = !bHasFlashlight && params[info.eyebrow]->GetIntValue() != 0;
+        bool bEyelid = !bHasFlashlight && !bEyebrow && params[info.eyelid]->GetIntValue() != 0;
+
+        float eyebrowAlpha = MIN(MAX(params[info.eyebrowAlpha]->GetFloatValue(), 0.0f), 1.0f);
+        // $eyebrowzoffset is a penetration distance, so direction is always
+        // toward the camera; NekoToon's negative value can be used as-is.
+        // The pull is constant: $eyebrowalpha only fades the overlay colour, and
+        // the overlay still has to stay in front of the hair while it fades.
+        float eyebrowPull = fabsf(params[info.eyebrowOffset]->GetFloatValue());
+
+        // Determining whether we're dealing with a fully opaque material.
+        // $eyebrow is never fully opaque: its overlay pass blends, and the
+        // outline pass would leave an opaque rim around the fading brow.
         BlendType_t nBlendType = EvaluateBlendRequirements(info.baseTexture, true);
-        bool bFullyOpaque = (nBlendType != BT_BLENDADD) && (nBlendType != BT_BLEND) && !bIsAlphaTested;
+        bool bFullyOpaque = (nBlendType != BT_BLENDADD) && (nBlendType != BT_BLEND)
+            && !bIsAlphaTested && !bEyebrow;
+        // $eyelid suppresses the outline because its overlay would outline the
+        // lashes against the hair. $eyebrow also drops it: the outline pass is
+        // opaque, so it would survive as a ghost rim while the overlay fades out.
         bool bOutlineEnabled = !bHasFlashlight && !bEyelid && bFullyOpaque
             && params[info.outlineWidth]->GetFloatValue() > 0.0f;
 
@@ -501,17 +533,27 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
         bool bMarkHairShadow = PULSE_HAIRSHADOW && !bHasFlashlight && bFace;
 
         // Three passes is the ceiling - a fourth snapshot takes L4D2's shader system
-        // down - so the lash overlay shares the post-main slot with the hair shadow.
-        // A mesh is one or the other, and $eyelid claims it.
+        // down. Pass 2 carries the stencil hair shadow, the $eyelid overlay, or the
+        // $eyebrow overlay; the main pass carries the opaque brow.
         for (int pass = 0; pass < 3; ++pass)
         {
         bool bOutline = pass == 0;
-        // The lash draws normally in pass 1 and again here, pushed toward the camera
-        // and blended. Where hair covers it the blend is against the hair; where
-        // nothing does it is against the lash pass 1 already drew, so nothing changes.
+        // $eyebrow is drawn twice: the main pass is the opaque brow at its true
+        // depth, and pass 2 is a blended overlay pulled toward the camera. The
+        // material reports itself translucent (IsTranslucent below), so Source
+        // draws it after the opaque hair: the main pass fails the depth test
+        // where hair covers the brow, and the overlay passes over the hair and
+        // blends with it. Where no hair covers the brow the overlay lands on the
+        // main pass's own pixels, so those stay opaque. $eyebrowalpha only fades
+        // the overlay, which is the L4N proxy's job.
         bool bEyelidPass = pass == 2 && bEyelid;
-        bool bHairShadow = pass == 2 && !bEyelid;
+        bool bEyebrowMain = pass == 1 && bEyebrow;
+        bool bEyebrowOverlay = pass == 2 && bEyebrow;
+        bool bHairShadow = pass == 2 && !bEyelid && !bEyebrow;
         bool bRenderBackfacePass = bRenderBackface && !bOutline && !bHairShadow;
+        // Set only in the dynamic pass: a zero-opacity overlay draws nothing,
+        // but the snapshot is still taken so the pass count is stable.
+        bool bSkipOverlay = false;
         // The face marks its own visible pixels in stencil; the hair then draws the
         // shadow onto them. Both happen in one frame, and by the time the hair runs
         // the face has written depth, so strands behind the skull fail and are rejected.
@@ -552,6 +594,16 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
                 pShaderShadow->AlphaFunc(SHADER_ALPHAFUNC_GEQUAL, params[info.alphaTestReference]->GetFloatValue());
             }
 
+            // A low threshold cuts the empty texels of the brow mesh and the
+            // overlay when the proxy has faded it to zero. The main pass is
+            // opaque, so the test only removes texels; the overlay uses the same
+            // threshold on its blended alpha.
+            if (bEyebrowMain || bEyebrowOverlay)
+            {
+                pShaderShadow->EnableAlphaTest(true);
+                pShaderShadow->AlphaFunc(SHADER_ALPHAFUNC_GEQUAL, 0.004f);
+            }
+
             if (bHasFlashlight )
             {
                 pShaderShadow->EnableBlending(true);
@@ -571,9 +623,29 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
             }
 
             // After the default blend state, which would otherwise overwrite these.
+            // $eyelid blends in its extra pass without writing depth. $eyebrow's
+            // main pass is the opaque brow: no blending, true depth. Its pass 2
+            // blends over the hair that was drawn before the material (the shader
+            // reports itself translucent, see IsTranslucent), with depth writes on
+            // as a safety net for the case where the hair is drawn later.
             if (bEyelidPass)
             {
                 pShaderShadow->EnableDepthWrites(false);
+                pShaderShadow->EnableBlending(true);
+                pShaderShadow->BlendFunc(SHADER_BLEND_SRC_ALPHA, SHADER_BLEND_ONE_MINUS_SRC_ALPHA);
+            }
+            if (bEyebrowMain)
+            {
+                pShaderShadow->EnableDepthWrites(true);
+                pShaderShadow->EnableBlending(false);
+            }
+            if (bEyebrowOverlay)
+            {
+                // Depth writes are a safety net: if the engine ever draws this
+                // pass before the hair, the pull still rejects the hair instead
+                // of letting it cover the overlay. When the material is sorted
+                // after the hair (the normal case) they affect nothing behind.
+                pShaderShadow->EnableDepthWrites(true);
                 pShaderShadow->EnableBlending(true);
                 pShaderShadow->BlendFunc(SHADER_BLEND_SRC_ALPHA, SHADER_BLEND_ONE_MINUS_SRC_ALPHA);
             }
@@ -641,6 +713,9 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
             SET_STATIC_VERTEX_SHADER_COMBO(OUTLINE, bOutline);
             SET_STATIC_VERTEX_SHADER_COMBO(HAIRSHADOWPASS, bHairShadow);
             SET_STATIC_VERTEX_SHADER_COMBO(EYELID, bEyelidPass);
+            // Separate combo: only the $eyebrow overlay is pulled toward the
+            // camera; the main pass draws the brow at its true depth.
+            SET_STATIC_VERTEX_SHADER_COMBO(EYEBROW, bEyebrowOverlay);
             SET_STATIC_VERTEX_SHADER(pulse_girlsfrontline_vs30);
 
             // Setting up static pixel shader
@@ -665,7 +740,7 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
             DefaultFog(); // I think this is correct
 
             pShaderShadow->EnableAlphaWrites(bFullyOpaque && !bHasFlashlight
-                && !bHairShadow && !bEyelidPass);
+                && !bHairShadow && !bEyelidPass && !bEyebrow);
             // Per-instance lighting is baked into a command buffer at snapshot
             // time on this branch and replayed by the engine per instance - the
             // PI_ helpers write into that buffer, so they are invalid outside
@@ -752,8 +827,10 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
             // Getting skinning info
             int numBones = pShaderAPI->GetCurrentNumBones();
 
+            // Overlay passes blend through their own alpha; the height-fog path
+            // would replace it with the fog factor and break the fade.
             bool bWriteWaterFogToAlpha = false;
-            if (bFullyOpaque)
+            if (bFullyOpaque && !bEyelidPass && !bEyebrow)
             {
                 bWriteWaterFogToAlpha = (fogType == MATERIAL_FOG_LINEAR_BELOW_FOG_Z);
             }
@@ -869,10 +946,35 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
                 pShaderAPI->SetVertexShaderConstant(VERTEX_SHADER_SHADER_SPECIFIC_CONST_9, refRight);
             }
 
-            float eyelidBlend[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+            // c36: .x pass alpha. The main pass keeps 1 so the brow's texel alpha
+            // is used only by the alpha test; the overlay pass uses the proxy
+            // driven $eyebrowalpha; $eyelid keeps $eyelidblend.
+            float overlayBlend[4] = { 1.0f, 0.0f, 1.0f, 0.0f };
             if (bEyelidPass)
-                eyelidBlend[0] = MIN(MAX(params[info.eyelidBlend]->GetFloatValue(), 0.0f), 1.0f);
-            pShaderAPI->SetPixelShaderConstant(36, eyelidBlend, 1);
+            {
+                overlayBlend[0] = MIN(MAX(params[info.eyelidBlend]->GetFloatValue(), 0.0f), 1.0f);
+            }
+            else if (bEyebrowOverlay)
+            {
+                overlayBlend[0] = eyebrowAlpha;
+            }
+            pShaderAPI->SetPixelShaderConstant(36, overlayBlend, 1);
+            if (bEyebrowOverlay && eyebrowAlpha <= 0.001f)
+                bSkipOverlay = true;
+
+            // c14: .x pull distance. $eyelid keeps its historical 4.0-unit pull.
+            // $eyebrow supplies its own distance for the overlay; the main pass
+            // is not pulled and never reads this register.
+            float overlayPull[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            if (bEyelidPass)
+            {
+                overlayPull[0] = 4.0f;
+            }
+            else if (bEyebrowOverlay)
+            {
+                overlayPull[0] = eyebrowPull;
+            }
+            pShaderAPI->SetVertexShaderConstant(VERTEX_SHADER_SHADER_SPECIFIC_CONST_10, overlayPull, 1);
 
             PBRSetOpenPBRParams(pShaderAPI, params, DIELECTRICCOEFFICIENT, info.specularIor, info.specularWeight,
                                 info.baseDiffuseRoughness, info.specularTint, METALNESSTRANSITIONBIAS, bRenderBackfacePass);
@@ -892,7 +994,7 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
             SET_DYNAMIC_PIXEL_SHADER_COMBO(NUM_LIGHTS, bHasFlashlight ? 0 : lightState.m_nNumLights);
             SET_DYNAMIC_PIXEL_SHADER_COMBO(WRITEWATERFOGTODESTALPHA, bWriteWaterFogToAlpha);
             SET_DYNAMIC_PIXEL_SHADER_COMBO(WRITE_DEPTH_TO_DESTALPHA,
-                bFullyOpaque && !bHasFlashlight && !bHairShadow && !bEyelidPass
+                bFullyOpaque && !bHasFlashlight && !bHairShadow && !bEyelidPass && !bEyebrow
                     && pShaderAPI->GetIntRenderingParameter(INT_RENDERPARM_WRITE_DEPTH_TO_DESTALPHA));
             SET_DYNAMIC_PIXEL_SHADER_COMBO(PIXELFOGTYPE, pShaderAPI->GetPixelFogCombo());
             SET_DYNAMIC_PIXEL_SHADER_COMBO(FLASHLIGHTSHADOWS, bFlashlightShadows);
@@ -993,8 +1095,9 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
 #if PULSE_HAIRSHADOW
         // Pass 1 carries the material's real draw and must run either way. Pass 2
         // exists only for the shadow, so without a captured state it draws nothing
-        // instead of an unmasked flat shadow.
-        if (bStencilPass && bHairShadow && !bStencilSet)
+        // instead of an unmasked flat shadow. The eyebrow skip is a dynamic-only
+        // decision: the snapshot is still taken, so the engine's pass count is stable.
+        if (bSkipOverlay || (bStencilPass && bHairShadow && !bStencilSet))
             Draw(false);
         else
 #endif
@@ -1008,6 +1111,16 @@ BEGIN_PBR_SHADER(PulseGirlsFrontline, "PBR with optional face shading, stocking,
 #endif // PULSE_HAIRSHADOW
         }
     };
+
+    // $eyebrow has to be sorted with the translucent materials so its main pass
+    // runs after the opaque hair. Source asks the shader for this, so a VMT does
+    // not have to set $translucent for the effect to work. The main pass itself
+    // still forces opaque state (see SHADER_DRAW), so the non-covered part of the
+    // brow stays solid and only the overlay blends over the hair.
+    bool IsTranslucent( IMaterialVar **params ) const
+    {
+        return CBaseShader::IsTranslucent( params ) || params[EYEBROW]->GetIntValue() != 0;
+    }
 
 // Closing it off
 END_SHADER;

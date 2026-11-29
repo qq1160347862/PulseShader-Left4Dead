@@ -1,0 +1,59 @@
+// PulseGirlsFrontline $eyebrow example: an eyebrow (or lash) mesh that reads
+// through the hair in front of it. It is independent of $eyelid - it has its own
+// pass states, its own vertex-shader combo, and never reads $eyelidblend.
+//
+// The mesh is drawn twice:
+//   main pass  - opaque brow at its true depth. Where hair covers the brow the
+//                depth test fails, so that part is left to the overlay.
+//   pass 2     - the same mesh pulled toward the camera by $eyebrowzoffset and
+//                blended with $eyebrowalpha. It lands on the hair where hair
+//                covers the brow (semi-transparent) and on the main pass's own
+//                pixels where nothing covers it (colour unchanged, still opaque).
+// $eyebrowalpha is normally driven by L4N's PlayerAttachment + RemapValClamp, so
+// the overlay fades out from the side; the main-pass brow stays visible.
+"PulseGirlsFrontline"
+{
+	$basetexture "models/your_model/face"
+	$mraotexture "models/your_model/mrao"
+	$envmap "env_cubemap"
+	$diffuseramptexture "models/your_model/diffuse_ramp"
+	$nocull 1
+
+	// Needed so the material is sorted with the translucent objects, after the
+	// opaque hair. The shader also reports itself translucent when $eyebrow is
+	// set, but keeping the flag makes the intent explicit.
+	$translucent 1
+
+	$eyebrow 1
+	$eyebrowalpha 0.5
+	$eyebrowzoffset -0.6
+
+	// Reference-pose facing, used by $face. $eyebrow itself does not use it.
+	$faceyaw 270
+
+	// Ignored while $eyebrow is on; kept for clarity.
+	$eyelid 0
+	$eyelidblend 0.5
+
+	// L4N side fade. PlayerAttachment overwrites $eyebrowalpha every frame, so a
+	// static $eyebrowalpha in this VMT is not what the overlay sees; change
+	// range_out_max to tune how opaque the hair-covered part is.
+	"Proxies"
+	{
+		"PlayerAttachment"
+		{
+			"name" "eyes"
+			"axis" "1"
+			"resultVar" "$eyebrowalpha"
+		}
+		"RemapValClamp"
+		{
+			"range_in_min" "-0.15"
+			"range_in_max" "-0.5"
+			"range_out_min" "0"
+			"range_out_max" "0.5"
+			"srcVar1" "$eyebrowalpha"
+			"resultVar" "$eyebrowalpha"
+		}
+	}
+}

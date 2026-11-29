@@ -42,6 +42,17 @@ and ps_3_0 only.
   the skin at the mask edge instead of ending on a visible cut. That lets
   `$facemaptexturetransform` go back to aligning the field on the face rather
   than hiding the seam.
+- **Independent eyebrow pass-through.** `PulseGirlsFrontline` gains
+  `$eyebrow`/`$eyebrowalpha`/`$eyebrowzoffset` with its own vertex-shader combo,
+  its own pass states, and no dependency on `$eyelid` or `$eyelidblend`. The brow
+  is drawn opaque in the main pass and again as a blended overlay pulled toward
+  the camera; the material reports itself translucent (and the VMT should keep
+  `$translucent 1`), so Source draws it after the opaque hair and only the
+  hair-covered part becomes semi-transparent. The overlay alpha comes from L4N's
+  `PlayerAttachment` + `RemapValClamp` proxies, so the brow fades from the side
+  while the main-pass brow stays solid; a static `$eyebrowalpha` is overwritten
+  by those proxies every frame, so tune `range_out_max` instead. See
+  [`examples/pulsegirlsfrontline_eyebrow.vmt`](examples/pulsegirlsfrontline_eyebrow.vmt).
 - **Local build without CMake.** [`build_local.bat`](build_local.bat) produces the
   DLL and the ten `.vcs` archives with the Visual Studio x86 tools directly. Its
   output is the same layout as the official CMake build.
@@ -52,7 +63,7 @@ and ps_3_0 only.
 
 ## Install
 
-Download the latest release zip (`PulseShader-0.10.0-*.zip`, built and tested
+Download the latest release zip (`PulseShader-*.zip`, built and tested
 against the retail L4D2 build), or use your own `dist/` build output, then copy
 its contents into your Left 4 Dead 2 folder:
 
@@ -207,7 +218,8 @@ use**. See [`NOTICE`](NOTICE) for provenance and license details.
 ## 中文说明
 
 这是 [ToppiOfficial/PulseShader-Left4Dead](https://github.com/ToppiOfficial/PulseShader-Left4Dead)
-的非官方分支，保留上游全部着色器，只补上了 `PulseGirlsFrontline` 的光晕/头发阴影修复。
+的非官方分支，保留上游全部着色器，并为 `PulseGirlsFrontline` 补上光晕/头发阴影修复、
+面部 SDF 边缘羽化和独立眉透。
 
 - **修复内容**：L4D2 队友蓝色光晕和 Boomer 黄色胆汁光晕不会再「整条剪影被实心填满」；
   `$casthairshadow` 头发阴影同时恢复。原理是记录并恢复引擎的 stencil 状态，
@@ -217,7 +229,17 @@ use**. See [`NOTICE`](NOTICE) for provenance and license details.
   2048 宽的图需约翻倍，如 96），SDF 光影在遮罩边界平滑淡入皮肤，
   不再出现一条硬边色阶；`$facemaptexturetransform` 回到调整 SDF 区域的本职，不必再用来掩盖接缝。
   现有 VMT 无需改动，默认值即生效。
-- **安装**：下载 Release 里最新的 `PulseShader-0.10.0-*.zip`，解压到
+- **独立眉透**：`$eyebrow`/`$eyebrowalpha`/`$eyebrowzoffset` 与现有 `$eyelid` 完全隔离
+  （独立 VS combo、独立 pass 状态，不读 `$eyelidblend`；同时开启时眉透优先）。
+  眉毛画两次：主 pass 画**不透明**眉毛（被头发挡住的地方深度测试失败）；
+  pass 2 向相机拉 `$eyebrowzoffset`，用 `$eyebrowalpha` 与**已经画好的头发**混合。
+  所以只有头发遮住的地方半透明，没被遮住的地方保持不透明。
+  材质通过 `IsTranslucent` 主动报告为半透明（VMT 也建议写 `$translucent 1`），
+  让 Source 把它排到不透明头发之后；否则叠加层会被头发盖住。
+  `$eyebrowalpha` 用 L4N 的 `PlayerAttachment` + `RemapValClamp` 驱动，侧面渐隐；
+  VMT 里静态写的 `$eyebrowalpha` 会被代理每帧覆盖，调透明度请改 `range_out_max`。
+  不再有着色器内 `$eyebrowfade` 参数。
+- **安装**：下载 Release 里最新的 `PulseShader-*.zip`，解压到
   `steamapps\common\Left 4 Dead 2\`（压缩包内是 `left4dead2\` 结构）。
   DLL 和 10 个 `.vcs` 必须整套替换，不能与别的版本混用。
 - **自行构建**：装好 VS x86 工具、Windows SDK、Python 3、Git Perl 后运行

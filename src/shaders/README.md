@@ -139,6 +139,48 @@ value blends the two adjacent levels, which is slightly smoother than a power of
 that large are rarely wanted: past about 96 texels the SDF-shaded area itself starts to
 noticeably shrink toward its centre.
 
+## Eyebrow pass-through
+
+`PulseGirlsFrontline`'s `$eyebrow` makes eyebrow and lash meshes read through the
+hair in front of them. It is deliberately separate from `$eyelid`: its own
+parameters (`$eyebrowalpha`, `$eyebrowzoffset`), its own VS static combo
+(`EYEBROW`), and its own snapshot state. `$eyelid`/`$eyelidblend` are not read,
+and `$eyelid` keeps its pass-2 overlay.
+
+The mesh is drawn twice:
+
+- **main pass** - the opaque brow at its true depth. Where a hair strand is in
+  front, the depth test fails and that part is left to the overlay.
+- **pass 2** - the same mesh pulled toward the camera by `$eyebrowzoffset`
+  (`|value|`; the sign is ignored) and blended `SRC_ALPHA`/`ONE_MINUS_SRC_ALPHA`
+  with `$eyebrowalpha`. It lands on the **hair** where hair covers the brow, so
+  that part is semi-transparent. Where nothing covers the brow it lands on the
+  main pass's own pixels; 50% of a colour over the same colour is the same
+  colour, so the uncovered part stays opaque.
+
+The ordering that makes this work is the material's translucency. The shader
+overrides `IsTranslucent()` to report true when `$eyebrow` is set, and the VMT
+should also set `$translucent 1`. Source then draws the material with the other
+translucent materials, after the model's opaque meshes (including `hairB`/`hairF`
+in bodyparts 3/4), so the main pass is depth-tested against the hair and the
+overlay can blend over it. Without that ordering the overlay is drawn before the
+hair and the effect either disappears or blends over the brow's own main pass.
+
+`$eyebrowalpha` is the overlay alpha and is normally driven by L4N's
+`PlayerAttachment` + `RemapValClamp` proxies, which fade it to 0 at the side; the
+main-pass brow then remains visible as the normal opaque brow. A static
+`$eyebrowalpha` in the VMT is overwritten by those proxies every frame - tune
+`range_out_max` instead. `PlayerAttachment` is a client-side material proxy and
+cannot be registered by a shader DLL.
+
+A low alpha test (reference 0.004) is enabled on both passes. The main pass uses
+the texture's alpha to cut the empty texels of the brow mesh; the overlay uses the
+same threshold so a proxy alpha of 0 draws nothing.
+
+Constants: `c14` (VS `SHADER_SPECIFIC_CONST_10`) holds the pull distance for the
+overlay; `c36` (PS) holds the pass alpha (1 on the main pass, `$eyebrowalpha` on
+the overlay). The ps_3_0 worst combo is rechecked after edits.
+
 ## Adding a variant
 
 Variants are siblings, never subclasses of each other. `BEGIN_INHERITED_SHADER`
